@@ -558,3 +558,207 @@ pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeGet
         Err(_) => std::ptr::null_mut(),
     }
 }
+
+/// DTO representing comprehensive document metadata.
+#[derive(serde::Serialize)]
+pub struct DocumentMetadataDto {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub subject: Option<String>,
+    pub keywords: Option<String>,
+    pub creator: Option<String>,
+    pub producer: Option<String>,
+    pub pdf_version: String,
+    pub page_count: usize,
+    pub file_size: usize,
+    pub encrypted: bool,
+    pub tagged: bool,
+    pub has_javascript: bool,
+    pub open_page: i32,
+    pub attachments: Vec<String>,
+}
+
+/// Return document metadata and properties serialized as JSON.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeGetDocumentMetadata(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jstring {
+    let native = match unsafe { get_doc(handle) } {
+        Some(d) => d,
+        None => return std::ptr::null_mut(),
+    };
+
+    let page_count = if let Ok(r) = native.renderer.lock() {
+        r.page_count()
+    } else {
+        pdfcraft_organize::pages(&native.doc).map(|p| p.len()).unwrap_or(0)
+    };
+
+    let title = pdfcraft_organize::info(&native.doc, "Title");
+    let author = pdfcraft_organize::info(&native.doc, "Author");
+    let subject = pdfcraft_organize::info(&native.doc, "Subject");
+    let keywords = pdfcraft_organize::info(&native.doc, "Keywords");
+    let creator = pdfcraft_organize::info(&native.doc, "Creator");
+    let producer = pdfcraft_organize::info(&native.doc, "Producer");
+    let attachments = pdfcraft_organize::attachment_keys(&native.doc);
+
+    let (pdf_version, encrypted, tagged, has_javascript, open_page) =
+        if let Ok(insp) = pdfcraft_render::inspect(native.bytes.clone(), native.password.as_deref()) {
+            (
+                insp.pdf_version,
+                insp.encrypted,
+                insp.tagged,
+                insp.has_javascript,
+                insp.open_dest.map(|(p, _)| p as i32).unwrap_or(-1),
+            )
+        } else {
+            (
+                native.doc.version().to_string(),
+                native.password.is_some() || native.doc.trailer().get(b"Encrypt").is_some(),
+                false,
+                false,
+                -1,
+            )
+        };
+
+    let dto = DocumentMetadataDto {
+        title,
+        author,
+        subject,
+        keywords,
+        creator,
+        producer,
+        pdf_version,
+        page_count,
+        file_size: native.bytes.len(),
+        encrypted,
+        tagged,
+        has_javascript,
+        open_page,
+        attachments,
+    };
+
+    let json = match serde_json::to_string(&dto) {
+        Ok(s) => s,
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    match env.new_string(json) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// Return the initial page defined by document's /OpenAction (0-based), or -1 if none.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeGetOpenActionPage(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jint {
+    let native = match unsafe { get_doc(handle) } {
+        Some(d) => d,
+        None => return -1,
+    };
+
+    if let Ok(insp) = pdfcraft_render::inspect(native.bytes.clone(), native.password.as_deref()) {
+        insp.open_dest.map(|(p, _)| p as jint).unwrap_or(-1)
+    } else {
+        -1
+    }
+}
+
+/// Return array of attachment file keys present in the document.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeGetAttachments(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jobjectArray {
+    let native = match unsafe { get_doc(handle) } {
+        Some(d) => d,
+        None => return std::ptr::null_mut(),
+    };
+
+    let keys = pdfcraft_organize::attachment_keys(&native.doc);
+    let string_class = match env.find_class("java/lang/String") {
+        Ok(c) => c,
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    let initial_str = match env.new_string("") {
+        Ok(s) => s,
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    let j_array = match env.new_object_array(keys.len() as jsize, &string_class, &initial_str) {
+        Ok(a) => a,
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    for (i, key) in keys.iter().enumerate() {
+        if let Ok(j_str) = env.new_string(key) {
+            let _ = env.set_object_array_element(&j_array, i as jsize, &j_str);
+        }
+    }
+
+    j_array.into_raw()
+}
+
+/// Add a file attachment to the document.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeAddAttachment(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    name_str: JString,
+    data_arr: JByteArray,
+) -> jboolean {
+    let native = match unsafe { get_doc(handle) } {
+        Some(d) => d,
+        None => return 0,
+    };
+
+    let name = match env.get_string(&name_str) {
+        Ok(s) => String::from(s),
+        Err(_) => return 0,
+    };
+
+    let data = match env.convert_byte_array(&data_arr) {
+        Ok(v) => v,
+        Err(_) => return 0,
+    };
+
+    if pdfcraft_organize::add_attachment(&mut native.doc, &name, &data, None, None, None).is_ok() {
+        1
+    } else {
+        0
+    }
+}
+
+/// Delete a file attachment from the document by key.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeDeleteAttachment(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    key_str: JString,
+) -> jboolean {
+    let native = match unsafe { get_doc(handle) } {
+        Some(d) => d,
+        None => return 0,
+    };
+
+    let key = match env.get_string(&key_str) {
+        Ok(s) => String::from(s),
+        Err(_) => return 0,
+    };
+
+    if pdfcraft_organize::delete_attachment(&mut native.doc, &key).is_ok() {
+        1
+    } else {
+        0
+    }
+}

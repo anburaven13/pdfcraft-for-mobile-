@@ -87,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.storytold.pdfcraft.core.DocumentMetadata
 import com.storytold.pdfcraft.core.PdfDocument
 import com.storytold.pdfcraft.ui.components.AcrobatCommentBar
 import com.storytold.pdfcraft.ui.components.AcrobatFillSignBar
@@ -163,6 +164,22 @@ fun ViewerScreen(
     // Full Extracted Text Dialog
     var showExtractedTextDialog by remember { mutableStateOf(false) }
     var extractedTextContent by remember { mutableStateOf("") }
+
+    // Document Info Dialog
+    var showDocInfoDialog by remember { mutableStateOf(false) }
+    var documentMetadata by remember { mutableStateOf<DocumentMetadata?>(null) }
+
+    // Upstream OpenAction navigation
+    LaunchedEffect(document) {
+        val openPage = document.getOpenActionPage()
+        if (openPage in 0 until totalPages) {
+            if (isContinuousScroll) {
+                listState.scrollToItem(openPage)
+            } else {
+                singlePageIndex = openPage
+            }
+        }
+    }
 
     // Search Execution
     fun executeSearch(query: String) {
@@ -404,12 +421,10 @@ fun ViewerScreen(
                                         leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
                                         onClick = {
                                             showOverflowMenu = false
-                                            val dims = document.getPageDimensions(activeDisplayPage)
-                                            Toast.makeText(
-                                                context,
-                                                "Document: ${document.name}\nPages: $totalPages\nCurrent Size: ${dims.first.toInt()} x ${dims.second.toInt()} pt",
-                                                Toast.LENGTH_LONG
-                                            ).show()
+                                            scope.launch {
+                                                documentMetadata = document.getMetadata()
+                                                showDocInfoDialog = true
+                                            }
                                         }
                                     )
                                 }
@@ -739,6 +754,82 @@ fun ViewerScreen(
                     Text("Close")
                 }
             }
+        )
+    }
+
+    // Document Properties & Metadata Dialog
+    if (showDocInfoDialog) {
+        val meta = documentMetadata
+        val dims = document.getPageDimensions(activeDisplayPage)
+        AlertDialog(
+            onDismissRequest = { showDocInfoDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = null,
+                        tint = AcrobatActionBlue,
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
+                    Text("Document Properties")
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    InfoRow("File Name", document.name)
+                    InfoRow("Pages", "$totalPages")
+                    InfoRow("Page Size", "${dims.first.toInt()} × ${dims.second.toInt()} pt")
+                    if (meta != null) {
+                        if (!meta.title.isNullOrBlank()) InfoRow("Title", meta.title)
+                        if (!meta.author.isNullOrBlank()) InfoRow("Author", meta.author)
+                        if (!meta.subject.isNullOrBlank()) InfoRow("Subject", meta.subject)
+                        if (!meta.keywords.isNullOrBlank()) InfoRow("Keywords", meta.keywords)
+                        if (!meta.creator.isNullOrBlank()) InfoRow("Creator", meta.creator)
+                        if (!meta.producer.isNullOrBlank()) InfoRow("Producer", meta.producer)
+                        InfoRow("PDF Version", meta.pdfVersion)
+                        val sizeKb = meta.fileSize / 1024
+                        val sizeFormatted = if (sizeKb > 1024) String.format(Locale.getDefault(), "%.1f MB", sizeKb / 1024f) else "$sizeKb KB"
+                        InfoRow("File Size", sizeFormatted)
+                        InfoRow("Security", if (meta.encrypted) "Password Protected" else "None")
+                        InfoRow("Tagged PDF", if (meta.tagged) "Yes (Accessible)" else "No")
+                        if (meta.attachments.isNotEmpty()) {
+                            InfoRow("Attachments", "${meta.attachments.size} (${meta.attachments.joinToString(", ")})")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDocInfoDialog = false }) {
+                    Text("Done")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(0.38f)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(0.62f)
         )
     }
 }

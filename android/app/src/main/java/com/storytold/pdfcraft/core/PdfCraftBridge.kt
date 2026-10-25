@@ -50,6 +50,11 @@ object PdfCraftBridge {
         ownerPassword: String
     ): ByteArray?
     external fun nativeGetPageText(handle: Long, pageIndex: Int): String?
+    external fun nativeGetDocumentMetadata(handle: Long): String?
+    external fun nativeGetOpenActionPage(handle: Long): Int
+    external fun nativeGetAttachments(handle: Long): Array<String>?
+    external fun nativeAddAttachment(handle: Long, name: String, data: ByteArray): Boolean
+    external fun nativeDeleteAttachment(handle: Long, key: String): Boolean
 
     /**
      * High-speed page renderer converting Rust RGBA buffer directly into an Android Bitmap.

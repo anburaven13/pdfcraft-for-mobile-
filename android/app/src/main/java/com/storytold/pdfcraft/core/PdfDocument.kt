@@ -5,6 +5,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
+ * Data class representing comprehensive document metadata.
+ */
+data class DocumentMetadata(
+    val title: String?,
+    val author: String?,
+    val subject: String?,
+    val keywords: String?,
+    val creator: String?,
+    val producer: String?,
+    val pdfVersion: String,
+    val pageCount: Int,
+    val fileSize: Long,
+    val encrypted: Boolean,
+    val tagged: Boolean,
+    val hasJavascript: Boolean,
+    val openPage: Int,
+    val attachments: List<String>
+)
+
+/**
  * High-level Kotlin wrapper managing the native PDF document handle and memory lifecycle.
  */
 class PdfDocument private constructor(
@@ -78,6 +98,64 @@ class PdfDocument private constructor(
         withContext(Dispatchers.Default) {
             checkNotClosed()
             PdfCraftBridge.nativeGetPageText(handle, pageIndex) ?: ""
+        }
+
+    suspend fun getMetadata(): DocumentMetadata? =
+        withContext(Dispatchers.Default) {
+            checkNotClosed()
+            val jsonStr = PdfCraftBridge.nativeGetDocumentMetadata(handle) ?: return@withContext null
+            try {
+                val obj = org.json.JSONObject(jsonStr)
+                val attsArray = obj.optJSONArray("attachments")
+                val attsList = mutableListOf<String>()
+                if (attsArray != null) {
+                    for (i in 0 until attsArray.length()) {
+                        attsList.add(attsArray.getString(i))
+                    }
+                }
+                DocumentMetadata(
+                    title = if (obj.has("title") && !obj.isNull("title")) obj.getString("title") else null,
+                    author = if (obj.has("author") && !obj.isNull("author")) obj.getString("author") else null,
+                    subject = if (obj.has("subject") && !obj.isNull("subject")) obj.getString("subject") else null,
+                    keywords = if (obj.has("keywords") && !obj.isNull("keywords")) obj.getString("keywords") else null,
+                    creator = if (obj.has("creator") && !obj.isNull("creator")) obj.getString("creator") else null,
+                    producer = if (obj.has("producer") && !obj.isNull("producer")) obj.getString("producer") else null,
+                    pdfVersion = obj.optString("pdf_version", "1.7"),
+                    pageCount = obj.optInt("page_count", 0),
+                    fileSize = obj.optLong("file_size", 0L),
+                    encrypted = obj.optBoolean("encrypted", false),
+                    tagged = obj.optBoolean("tagged", false),
+                    hasJavascript = obj.optBoolean("has_javascript", false),
+                    openPage = obj.optInt("open_page", -1),
+                    attachments = attsList
+                )
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+    suspend fun getOpenActionPage(): Int =
+        withContext(Dispatchers.Default) {
+            checkNotClosed()
+            PdfCraftBridge.nativeGetOpenActionPage(handle)
+        }
+
+    suspend fun getAttachments(): List<String> =
+        withContext(Dispatchers.Default) {
+            checkNotClosed()
+            PdfCraftBridge.nativeGetAttachments(handle)?.toList() ?: emptyList()
+        }
+
+    suspend fun addAttachment(name: String, data: ByteArray): Boolean =
+        withContext(Dispatchers.Default) {
+            checkNotClosed()
+            PdfCraftBridge.nativeAddAttachment(handle, name, data)
+        }
+
+    suspend fun deleteAttachment(key: String): Boolean =
+        withContext(Dispatchers.Default) {
+            checkNotClosed()
+            PdfCraftBridge.nativeDeleteAttachment(handle, key)
         }
 
     override fun close() {

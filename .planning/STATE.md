@@ -30,6 +30,13 @@
   - Artifact upload and automated GitHub Release creation
 - [x] Configured `.gitignore` for Android, Gradle, and Rust targets to preserve minimal local space (< 50 MB).
 - [x] Created comprehensive `README.md` with architecture, features, and step-by-step push instructions.
+- [x] Synchronized with upstream `storytold/pdfcraft` (`418ac6a2`, 570 commits):
+  - Merged core engine, rendering, parser, and organize advancements.
+  - Preserved mobile-focused architecture and workflows.
+  - Ported Document Metadata / Properties with XMP fallback (`nativeGetDocumentMetadata`).
+  - Ported initial `/OpenAction` destination navigation (`nativeGetOpenActionPage`).
+  - Ported document-level file attachment management (`nativeGetAttachments`, `nativeAddAttachment`, `nativeDeleteAttachment`).
+  - Enhanced Android UI in `ViewerScreen.kt` with Material Design 3 Document Properties Dialog and automatic `/OpenAction` initial landing.
 
 ## Verification Verdict
-VERDICT: PASS — All acceptance criteria AC-01 through AC-09 are satisfied.
+VERDICT: PASS — Upstream synchronized cleanly and ported to Android app.
