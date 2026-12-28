@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -63,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -117,6 +119,18 @@ fun ToolsScreen(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri ->
             compressUri = uri
+        }
+    )
+
+    // Split State
+    var splitUri by remember { mutableStateOf<Uri?>(null) }
+    var splitPagesPerChunk by remember { mutableStateOf("1") }
+    var isSplitting by remember { mutableStateOf(false) }
+
+    val splitFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            splitUri = uri
         }
     )
 
@@ -184,6 +198,11 @@ fun ToolsScreen(
                     selected = activeTab == "compress",
                     onClick = { activeTab = "compress" },
                     text = { Text("Compress", fontWeight = FontWeight.SemiBold) }
+                )
+                Tab(
+                    selected = activeTab == "split",
+                    onClick = { activeTab = "split" },
+                    text = { Text("Split", fontWeight = FontWeight.SemiBold) }
                 )
             }
 
@@ -502,6 +521,113 @@ fun ToolsScreen(
                             Text(if (isCompressing) "Compressing..." else "Compress & Optimize PDF", fontWeight = FontWeight.Bold)
                         }
                     }
+
+                    "split" -> {
+                        Text(
+                            text = "Split a PDF into separate documents every N pages using PdfCraft's native splitter.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        ElevatedCard(
+                            onClick = { splitFilePicker.launch(arrayOf("application/pdf")) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF00897B)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CallSplit,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(16.dp))
+                                Column {
+                                    Text(
+                                        text = splitUri?.lastPathSegment ?: "Choose PDF to Split",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (splitUri != null) "Ready to split" else "Tap to browse file",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        OutlinedTextField(
+                            value = splitPagesPerChunk,
+                            onValueChange = { value -> splitPagesPerChunk = value.filter { it.isDigit() } },
+                            label = { Text("Pages per output PDF") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        val chunkSize = splitPagesPerChunk.toIntOrNull()
+
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    isSplitting = true
+                                    try {
+                                        val uri = splitUri ?: return@launch
+                                        val safeChunk = chunkSize ?: return@launch
+                                        if (safeChunk < 1) return@launch
+                                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                        if (bytes != null) {
+                                            val doc = PdfDocument.open(bytes)
+                                            if (doc != null) {
+                                                val parts = doc.splitDocument(safeChunk)
+                                                doc.close()
+                                                if (parts.isNotEmpty()) {
+                                                    val rawName = splitUri?.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.')
+                                                    val baseName = rawName?.replace(Regex("[^A-Za-z0-9._-]"), "_").orEmpty().ifBlank { "document" }
+                                                    shareMultipleOutputPdfs(context, parts, baseName)
+                                                    Toast.makeText(context, "Split into ${parts.size} PDF file(s)!", Toast.LENGTH_LONG).show()
+                                                    onBack()
+                                                } else {
+                                                    Toast.makeText(context, "Split failed", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    } finally {
+                                        isSplitting = false
+                                    }
+                                }
+                            },
+                            enabled = splitUri != null && chunkSize != null && chunkSize >= 1 && !isSplitting,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00897B))
+                        ) {
+                            Icon(imageVector = Icons.Default.CallSplit, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(if (isSplitting) "Splitting..." else "Split PDF", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }
@@ -525,5 +651,37 @@ private fun shareOutputPdf(context: Context, bytes: ByteArray, fileName: String)
         context.startActivity(Intent.createChooser(sendIntent, "Share PDF"))
     } catch (e: Exception) {
         Toast.makeText(context, "Could not share PDF: ${e.message}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun shareMultipleOutputPdfs(context: Context, parts: List<ByteArray>, baseName: String) {
+    try {
+        val uris = ArrayList<Uri>(parts.size)
+        parts.forEachIndexed { index, bytes ->
+            val file = File(context.cacheDir, "${baseName}_part${index + 1}.pdf")
+            file.writeBytes(bytes)
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.provider",
+                file
+            )
+            uris.add(uri)
+        }
+        val sendIntent = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = "application/pdf"
+                putExtra(Intent.EXTRA_STREAM, uris[0])
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "application/pdf"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        context.startActivity(Intent.createChooser(sendIntent, "Share Split PDFs"))
+    } catch (e: Exception) {
+        Toast.makeText(context, "Could not share split PDFs: ${e.message}", Toast.LENGTH_SHORT).show()
     }
 }

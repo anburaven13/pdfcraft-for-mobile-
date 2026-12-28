@@ -559,6 +559,43 @@ pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeGet
     }
 }
 
+/// Re-serialize `native.doc` and rebuild the renderer so page count and thumbnails stay in sync
+/// after structural mutations (reverse, duplicate, insert blank page).
+fn refresh_renderer(native: &mut NativePdfDocument) -> bool {
+    let bytes = match write_full(&native.doc, &SaveOptions::default()) {
+        Ok(b) => b,
+        Err(_) => return false,
+    };
+    let arc_bytes = Arc::new(bytes);
+    let mut config = RenderConfig::default();
+    if let Some(ref pwd) = native.password {
+        config.password = Some(Arc::from(pwd.as_str()));
+    }
+    let new_renderer = PageRenderer::new(arc_bytes.clone(), config);
+    native.bytes = arc_bytes;
+    if let Ok(mut guard) = native.renderer.lock() {
+        *guard = new_renderer;
+        true
+    } else {
+        false
+    }
+}
+
+/// DTO representing a custom document property entry from `/Info`.
+#[derive(serde::Serialize)]
+pub struct CustomPropertyDto {
+    pub key: String,
+    pub value: String,
+}
+
+/// DTO representing a document outline bookmark item.
+#[derive(serde::Serialize)]
+pub struct BookmarkDto {
+    pub title: String,
+    pub page: Option<usize>,
+    pub depth: usize,
+}
+
 /// DTO representing comprehensive document metadata.
 #[derive(serde::Serialize)]
 pub struct DocumentMetadataDto {
@@ -574,8 +611,10 @@ pub struct DocumentMetadataDto {
     pub encrypted: bool,
     pub tagged: bool,
     pub has_javascript: bool,
+    pub is_portfolio: bool,
     pub open_page: i32,
     pub attachments: Vec<String>,
+    pub custom_properties: Vec<CustomPropertyDto>,
 }
 
 /// Return document metadata and properties serialized as JSON.
@@ -603,20 +642,26 @@ pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeGet
     let creator = pdfcraft_organize::info(&native.doc, "Creator");
     let producer = pdfcraft_organize::info(&native.doc, "Producer");
     let attachments = pdfcraft_organize::attachment_keys(&native.doc);
+    let custom_properties = pdfcraft_organize::custom_info(&native.doc)
+        .into_iter()
+        .map(|(key, value)| CustomPropertyDto { key, value })
+        .collect();
 
-    let (pdf_version, encrypted, tagged, has_javascript, open_page) =
+    let (pdf_version, encrypted, tagged, has_javascript, is_portfolio, open_page) =
         if let Ok(insp) = pdfcraft_render::inspect(native.bytes.clone(), native.password.as_deref()) {
             (
                 insp.pdf_version,
                 insp.encrypted,
                 insp.tagged,
                 insp.has_javascript,
+                insp.portfolio.is_some(),
                 insp.open_dest.map(|(p, _)| p as i32).unwrap_or(-1),
             )
         } else {
             (
                 native.doc.version().to_string(),
                 native.password.is_some() || native.doc.trailer().get(b"Encrypt").is_some(),
+                false,
                 false,
                 false,
                 -1,
@@ -636,8 +681,10 @@ pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeGet
         encrypted,
         tagged,
         has_javascript,
+        is_portfolio,
         open_page,
         attachments,
+        custom_properties,
     };
 
     let json = match serde_json::to_string(&dto) {
@@ -760,5 +807,278 @@ pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeDel
         1
     } else {
         0
+    }
+}
+
+/// Reverse the order of the specified pages among the positions they occupy.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeReversePages(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    page_indices: JIntArray,
+) -> jboolean {
+    let native = match unsafe { get_doc(handle) } {
+        Some(d) => d,
+        None => return 0,
+    };
+
+    let len = match env.get_array_length(&page_indices).ok().and_then(|l| usize::try_from(l).ok()) {
+        Some(l) => l,
+        None => return 0,
+    };
+    let mut indices_i32 = vec![0i32; len];
+    if env.get_int_array_region(&page_indices, 0, &mut indices_i32).is_err() {
+        return 0;
+    }
+    let indices: Option<Vec<usize>> = indices_i32.into_iter().map(|i| usize::try_from(i).ok()).collect();
+    let indices = match indices {
+        Some(v) => v,
+        None => return 0,
+    };
+
+    if pdfcraft_organize::reverse_pages(&mut native.doc, &indices).is_ok() {
+        if refresh_renderer(native) { 1 } else { 0 }
+    } else {
+        0
+    }
+}
+
+/// Duplicate the specified pages at `insert_at` (or immediately after the last selected page if `< 0`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeDuplicatePages(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    page_indices: JIntArray,
+    insert_at: jint,
+) -> jboolean {
+    let native = match unsafe { get_doc(handle) } {
+        Some(d) => d,
+        None => return 0,
+    };
+
+    let len = match env.get_array_length(&page_indices).ok().and_then(|l| usize::try_from(l).ok()) {
+        Some(l) => l,
+        None => return 0,
+    };
+    let mut indices_i32 = vec![0i32; len];
+    if env.get_int_array_region(&page_indices, 0, &mut indices_i32).is_err() {
+        return 0;
+    }
+    let indices: Option<Vec<usize>> = indices_i32.into_iter().map(|i| usize::try_from(i).ok()).collect();
+    let indices = match indices {
+        Some(v) => v,
+        None => return 0,
+    };
+
+    let at = if insert_at < 0 {
+        None
+    } else {
+        match usize::try_from(insert_at) {
+            Ok(pos) => Some(pos),
+            Err(_) => return 0,
+        }
+    };
+
+    if pdfcraft_organize::duplicate_pages(&mut native.doc, &indices, at).is_ok() {
+        if refresh_renderer(native) { 1 } else { 0 }
+    } else {
+        0
+    }
+}
+
+/// Insert a blank page of `width x height` PDF points at `insert_at`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeInsertBlankPage(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    insert_at: jint,
+    width: jfloat,
+    height: jfloat,
+) -> jboolean {
+    let native = match unsafe { get_doc(handle) } {
+        Some(d) => d,
+        None => return 0,
+    };
+
+    let at = match usize::try_from(insert_at) {
+        Ok(pos) => pos,
+        Err(_) => return 0,
+    };
+    if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+        return 0;
+    }
+
+    if pdfcraft_organize::insert_blank_page(&mut native.doc, at, f64::from(width), f64::from(height)).is_ok() {
+        if refresh_renderer(native) { 1 } else { 0 }
+    } else {
+        0
+    }
+}
+
+/// Set (or clear with an empty string) a document `/Info` metadata entry and sync XMP.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeSetDocumentInfo(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    key_str: JString,
+    value_str: JString,
+) -> jboolean {
+    let native = match unsafe { get_doc(handle) } {
+        Some(d) => d,
+        None => return 0,
+    };
+
+    let key = match env.get_string(&key_str) {
+        Ok(s) => String::from(s),
+        Err(_) => return 0,
+    };
+    let value = match env.get_string(&value_str) {
+        Ok(s) => String::from(s),
+        Err(_) => return 0,
+    };
+
+    if pdfcraft_organize::set_info(&mut native.doc, &key, &value).is_ok() {
+        1
+    } else {
+        0
+    }
+}
+
+/// Return document outline bookmarks serialized as a JSON array of `{ title, page, depth }`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeGetBookmarks(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jstring {
+    let native = match unsafe { get_doc(handle) } {
+        Some(d) => d,
+        None => return std::ptr::null_mut(),
+    };
+
+    let dtos: Vec<BookmarkDto> = pdfcraft_organize::bookmarks(&native.doc)
+        .into_iter()
+        .map(|b| BookmarkDto {
+            title: b.title,
+            page: b.page,
+            depth: b.path.len().saturating_sub(1),
+        })
+        .collect();
+
+    let json = match serde_json::to_string(&dtos) {
+        Ok(s) => s,
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    match env.new_string(json) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// Split the document into separate PDFs every `pages_per_chunk` pages.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeSplitDocument(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    pages_per_chunk: jint,
+) -> jobjectArray {
+    let native = match unsafe { get_doc(handle) } {
+        Some(d) => d,
+        None => return std::ptr::null_mut(),
+    };
+
+    let chunk_size = match usize::try_from(pages_per_chunk) {
+        Ok(n) if n >= 1 => n,
+        _ => return std::ptr::null_mut(),
+    };
+
+    let docs = match pdfcraft_organize::split(&native.doc, &pdfcraft_organize::SplitBy::PageCount(chunk_size)) {
+        Ok(d) => d,
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    let count = match jsize::try_from(docs.len()) {
+        Ok(c) => c,
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    let byte_array_class = match env.find_class("[B") {
+        Ok(c) => c,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let empty_arr = match env.new_byte_array(0) {
+        Ok(a) => a,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let j_array = match env.new_object_array(count, &byte_array_class, &empty_arr) {
+        Ok(a) => a,
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    for (i, doc) in docs.iter().enumerate() {
+        let out_bytes = match write_full(doc, &SaveOptions::default()) {
+            Ok(b) => b,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let j_chunk = match env.byte_array_from_slice(&out_bytes) {
+            Ok(a) => a,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let idx = match jsize::try_from(i) {
+            Ok(v) => v,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        if env.set_object_array_element(&j_array, idx, &j_chunk).is_err() {
+            return std::ptr::null_mut();
+        }
+    }
+
+    j_array.into_raw()
+}
+
+/// Extract the decoded bytes of a document-level embedded attachment by key.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_storytold_pdfcraft_core_PdfCraftBridge_nativeGetAttachmentData(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    key_str: JString,
+) -> jbyteArray {
+    let native = match unsafe { get_doc(handle) } {
+        Some(d) => d,
+        None => return std::ptr::null_mut(),
+    };
+
+    let target_key = match env.get_string(&key_str) {
+        Ok(s) => String::from(s),
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    let insp = match pdfcraft_render::inspect(native.bytes.clone(), native.password.as_deref()) {
+        Ok(i) => i,
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    let att = match insp.attachments.iter().find(|a| {
+        matches!(&a.source, pdfcraft_render::AttachmentSource::Document { key } if key == &target_key)
+    }) {
+        Some(a) => a,
+        None => return std::ptr::null_mut(),
+    };
+
+    let data = match pdfcraft_render::attachment_data(&native.bytes, native.password.as_deref(), att) {
+        Ok(d) => d,
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    match env.byte_array_from_slice(&data) {
+        Ok(a) => a.into_raw(),
+        Err(_) => std::ptr::null_mut(),
     }
 }

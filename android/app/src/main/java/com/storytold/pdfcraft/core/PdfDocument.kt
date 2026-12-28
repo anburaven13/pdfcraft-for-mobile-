@@ -5,6 +5,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
+ * Data class representing a document outline bookmark item.
+ */
+data class BookmarkItem(
+    val title: String,
+    val page: Int?,
+    val depth: Int
+)
+
+/**
  * Data class representing comprehensive document metadata.
  */
 data class DocumentMetadata(
@@ -20,8 +29,10 @@ data class DocumentMetadata(
     val encrypted: Boolean,
     val tagged: Boolean,
     val hasJavascript: Boolean,
+    val isPortfolio: Boolean = false,
     val openPage: Int,
-    val attachments: List<String>
+    val attachments: List<String>,
+    val customProperties: List<Pair<String, String>> = emptyList()
 )
 
 /**
@@ -113,6 +124,18 @@ class PdfDocument private constructor(
                         attsList.add(attsArray.getString(i))
                     }
                 }
+                val customArray = obj.optJSONArray("custom_properties")
+                val customList = mutableListOf<Pair<String, String>>()
+                if (customArray != null) {
+                    for (i in 0 until customArray.length()) {
+                        val entry = customArray.optJSONObject(i) ?: continue
+                        val k = entry.optString("key", "")
+                        val v = entry.optString("value", "")
+                        if (k.isNotEmpty()) {
+                            customList.add(Pair(k, v))
+                        }
+                    }
+                }
                 DocumentMetadata(
                     title = if (obj.has("title") && !obj.isNull("title")) obj.getString("title") else null,
                     author = if (obj.has("author") && !obj.isNull("author")) obj.getString("author") else null,
@@ -126,8 +149,10 @@ class PdfDocument private constructor(
                     encrypted = obj.optBoolean("encrypted", false),
                     tagged = obj.optBoolean("tagged", false),
                     hasJavascript = obj.optBoolean("has_javascript", false),
+                    isPortfolio = obj.optBoolean("is_portfolio", false),
                     openPage = obj.optInt("open_page", -1),
-                    attachments = attsList
+                    attachments = attsList,
+                    customProperties = customList
                 )
             } catch (e: Exception) {
                 null
@@ -156,6 +181,67 @@ class PdfDocument private constructor(
         withContext(Dispatchers.Default) {
             checkNotClosed()
             PdfCraftBridge.nativeDeleteAttachment(handle, key)
+        }
+
+    suspend fun getAttachmentData(key: String): ByteArray? =
+        withContext(Dispatchers.Default) {
+            checkNotClosed()
+            PdfCraftBridge.nativeGetAttachmentData(handle, key)
+        }
+
+    suspend fun reversePages(pageIndices: IntArray): Boolean =
+        withContext(Dispatchers.Default) {
+            checkNotClosed()
+            PdfCraftBridge.nativeReversePages(handle, pageIndices)
+        }
+
+    suspend fun duplicatePages(pageIndices: IntArray, insertAt: Int = -1): Boolean =
+        withContext(Dispatchers.Default) {
+            checkNotClosed()
+            PdfCraftBridge.nativeDuplicatePages(handle, pageIndices, insertAt)
+        }
+
+    suspend fun insertBlankPage(insertAt: Int, width: Float = 612f, height: Float = 792f): Boolean =
+        withContext(Dispatchers.Default) {
+            checkNotClosed()
+            PdfCraftBridge.nativeInsertBlankPage(handle, insertAt, width, height)
+        }
+
+    suspend fun setInfo(key: String, value: String): Boolean =
+        withContext(Dispatchers.Default) {
+            checkNotClosed()
+            PdfCraftBridge.nativeSetDocumentInfo(handle, key, value)
+        }
+
+    suspend fun getBookmarks(): List<BookmarkItem> =
+        withContext(Dispatchers.Default) {
+            checkNotClosed()
+            val jsonStr = PdfCraftBridge.nativeGetBookmarks(handle) ?: return@withContext emptyList()
+            try {
+                val arr = org.json.JSONArray(jsonStr)
+                val out = mutableListOf<BookmarkItem>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val page = if (obj.has("page") && !obj.isNull("page")) obj.optInt("page") else null
+                    out.add(
+                        BookmarkItem(
+                            title = obj.optString("title", ""),
+                            page = page,
+                            depth = obj.optInt("depth", 0)
+                        )
+                    )
+                }
+                out
+            } catch (e: Exception) {
+                emptyList()
+            }
+        }
+
+    suspend fun splitDocument(pagesPerChunk: Int): List<ByteArray> =
+        withContext(Dispatchers.Default) {
+            checkNotClosed()
+            val safeChunk = pagesPerChunk.coerceAtLeast(1)
+            PdfCraftBridge.nativeSplitDocument(handle, safeChunk)?.toList() ?: emptyList()
         }
 
     override fun close() {

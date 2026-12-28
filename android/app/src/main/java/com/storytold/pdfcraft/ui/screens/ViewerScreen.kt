@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,11 +35,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -87,6 +91,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.storytold.pdfcraft.core.BookmarkItem
 import com.storytold.pdfcraft.core.DocumentMetadata
 import com.storytold.pdfcraft.core.PdfDocument
 import com.storytold.pdfcraft.ui.components.AcrobatCommentBar
@@ -168,6 +173,15 @@ fun ViewerScreen(
     // Document Info Dialog
     var showDocInfoDialog by remember { mutableStateOf(false) }
     var documentMetadata by remember { mutableStateOf<DocumentMetadata?>(null) }
+
+    // Bookmarks Dialog (upstream: pdfcraft_organize::bookmarks)
+    var showBookmarksDialog by remember { mutableStateOf(false) }
+    var bookmarks by remember { mutableStateOf<List<BookmarkItem>>(emptyList()) }
+
+    // Edit Metadata Dialog (upstream: pdfcraft_organize::set_info)
+    var showEditMetaDialog by remember { mutableStateOf(false) }
+    var editTitleValue by remember { mutableStateOf("") }
+    var editAuthorValue by remember { mutableStateOf("") }
 
     // Upstream OpenAction navigation
     LaunchedEffect(document) {
@@ -413,6 +427,17 @@ fun ViewerScreen(
                                             scope.launch {
                                                 extractedTextContent = document.getPageText(activeDisplayPage)
                                                 showExtractedTextDialog = true
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Bookmarks") },
+                                        leadingIcon = { Icon(Icons.Default.Bookmarks, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            scope.launch {
+                                                bookmarks = document.getBookmarks()
+                                                showBookmarksDialog = true
                                             }
                                         }
                                     )
@@ -797,15 +822,207 @@ fun ViewerScreen(
                         InfoRow("File Size", sizeFormatted)
                         InfoRow("Security", if (meta.encrypted) "Password Protected" else "None")
                         InfoRow("Tagged PDF", if (meta.tagged) "Yes (Accessible)" else "No")
+                        if (meta.isPortfolio) {
+                            InfoRow("Portfolio", "Yes (Collection)")
+                        }
+                        meta.customProperties.forEach { (propKey, propValue) ->
+                            InfoRow(propKey, propValue)
+                        }
                         if (meta.attachments.isNotEmpty()) {
-                            InfoRow("Attachments", "${meta.attachments.size} (${meta.attachments.joinToString(", ")})")
+                            InfoRow("Attachments", "${meta.attachments.size} item(s) — tap to share")
+                            meta.attachments.forEach { attKey ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            scope.launch {
+                                                val data = document.getAttachmentData(attKey)
+                                                if (data != null) {
+                                                    shareAttachment(context, attKey, data)
+                                                } else {
+                                                    Toast.makeText(context, "Could not extract $attKey", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AttachFile,
+                                        contentDescription = null,
+                                        tint = AcrobatActionBlue,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = attKey,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AcrobatActionBlue,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    editTitleValue = meta?.title.orEmpty()
+                    editAuthorValue = meta?.author.orEmpty()
+                    showDocInfoDialog = false
+                    showEditMetaDialog = true
+                }) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Edit Info")
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showDocInfoDialog = false }) {
                     Text("Done")
+                }
+            }
+        )
+    }
+
+    // Bookmarks Outline Dialog
+    if (showBookmarksDialog) {
+        AlertDialog(
+            onDismissRequest = { showBookmarksDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Bookmarks,
+                        contentDescription = null,
+                        tint = AcrobatActionBlue,
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
+                    Text("Bookmarks")
+                }
+            },
+            text = {
+                if (bookmarks.isEmpty()) {
+                    Text(
+                        text = "This document has no bookmarks.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(320.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        bookmarks.forEach { bookmark ->
+                            val targetPage = bookmark.page
+                            val hasValidPage = targetPage != null && targetPage in 0 until totalPages
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = hasValidPage) {
+                                        if (targetPage != null) {
+                                            showBookmarksDialog = false
+                                            scope.launch {
+                                                if (isContinuousScroll) {
+                                                    listState.animateScrollToItem(targetPage)
+                                                } else {
+                                                    singlePageIndex = targetPage
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(
+                                        start = (bookmark.depth.coerceIn(0, 6) * 12).dp + 6.dp,
+                                        end = 6.dp,
+                                        top = 8.dp,
+                                        bottom = 8.dp
+                                    ),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = bookmark.title.ifBlank { "(Untitled)" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (hasValidPage) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (hasValidPage && targetPage != null) {
+                                    Text(
+                                        text = "p. ${targetPage + 1}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AcrobatActionBlue,
+                                        modifier = Modifier.padding(start = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBookmarksDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    // Edit Metadata Dialog
+    if (showEditMetaDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditMetaDialog = false },
+            title = { Text("Edit Document Info") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = editTitleValue,
+                        onValueChange = { editTitleValue = it },
+                        label = { Text("Title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editAuthorValue,
+                        onValueChange = { editAuthorValue = it },
+                        label = { Text("Author") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        val titleOk = document.setInfo("Title", editTitleValue)
+                        val authorOk = document.setInfo("Author", editAuthorValue)
+                        if (titleOk && authorOk) {
+                            documentMetadata = document.getMetadata()
+                            Toast.makeText(context, "Metadata updated (save to persist)", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "Could not update metadata", Toast.LENGTH_SHORT).show()
+                        }
+                        showEditMetaDialog = false
+                        showDocInfoDialog = true
+                    }
+                }) {
+                    Text("Apply")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditMetaDialog = false }) {
+                    Text("Cancel")
                 }
             }
         )
@@ -885,5 +1102,28 @@ private fun sharePdf(context: Context, document: PdfDocument) {
         context.startActivity(Intent.createChooser(sendIntent, "Share PDF"))
     } catch (e: Exception) {
         Toast.makeText(context, "Could not share file: ${e.message}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun shareAttachment(context: Context, key: String, bytes: ByteArray) {
+    try {
+        val rawBase = key.substringAfterLast('/').substringAfterLast('\\')
+        val safeName = rawBase.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "attachment" }
+        val cacheFile = File(context.cacheDir, "att_$safeName")
+        cacheFile.writeBytes(bytes)
+
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.provider",
+            cacheFile
+        )
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "*/*"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(sendIntent, "Share Attachment"))
+    } catch (e: Exception) {
+        Toast.makeText(context, "Could not share attachment: ${e.message}", Toast.LENGTH_SHORT).show()
     }
 }

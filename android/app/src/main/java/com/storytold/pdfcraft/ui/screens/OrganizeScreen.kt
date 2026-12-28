@@ -29,11 +29,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowBackIos
 import androidx.compose.material.icons.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Rotate90DegreesCcw
 import androidx.compose.material.icons.filled.Rotate90DegreesCw
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -112,7 +115,83 @@ fun OrganizeScreen(
                     }
                 },
                 actions = {
-                    val anySelected = selectedPages.values.any { it }
+                    val selectedIndices = selectedPages.filter { it.value }.keys.sorted().toIntArray()
+                    val anySelected = selectedIndices.isNotEmpty()
+                    // Insert Blank Page (upstream: insert_blank_page)
+                    IconButton(
+                        onClick = {
+                            val insertAt = if (anySelected) selectedIndices.last() + 1 else pageCount
+                            scope.launch {
+                                if (document.insertBlankPage(insertAt)) {
+                                    selectedPages.clear()
+                                    thumbnails.clear()
+                                    val newCount = document.pageCount
+                                    if (newCount != pageCount) {
+                                        pageCount = newCount
+                                    } else {
+                                        refreshThumbnails()
+                                    }
+                                    Toast.makeText(context, "Blank page inserted", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "Could not insert blank page", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.NoteAdd,
+                            contentDescription = "Insert Blank Page",
+                            tint = AcrobatActionBlue
+                        )
+                    }
+                    // Duplicate Selected Pages (upstream: duplicate_pages)
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                if (document.duplicatePages(selectedIndices, -1)) {
+                                    selectedPages.clear()
+                                    thumbnails.clear()
+                                    val newCount = document.pageCount
+                                    if (newCount != pageCount) {
+                                        pageCount = newCount
+                                    } else {
+                                        refreshThumbnails()
+                                    }
+                                    Toast.makeText(context, "Duplicated ${selectedIndices.size} page(s)", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "Could not duplicate pages", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        enabled = anySelected
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = "Duplicate Pages",
+                            tint = if (anySelected) AcrobatActionBlue else Color.Gray
+                        )
+                    }
+                    // Reverse Selected Pages Order (upstream: reverse_pages)
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                if (document.reversePages(selectedIndices)) {
+                                    thumbnails.clear()
+                                    refreshThumbnails()
+                                    Toast.makeText(context, "Reversed ${selectedIndices.size} pages", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "Could not reverse pages", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        enabled = selectedIndices.size >= 2
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SwapVert,
+                            contentDescription = "Reverse Selected Pages",
+                            tint = if (selectedIndices.size >= 2) AcrobatActionBlue else Color.Gray
+                        )
+                    }
                     if (anySelected) {
                         Text(
                             text = "Deselect",
